@@ -786,6 +786,18 @@
         background: var(--red-bg);
         color: var(--red-dk);
       }
+      /* Überstundenabbau: full-width button below the 2x2 grid */
+      .tbtn.wide,
+      .seg button.wide {
+        grid-column: 1 / -1;
+      }
+      .bal-plan {
+        margin-top: 8px;
+        font-size: 12.5px;
+        font-weight: 600;
+        opacity: 0.92;
+        position: relative;
+      }
     </style>
   </head>
   <body>
@@ -849,6 +861,7 @@
           <div class="bal-num tnum" id="balNum">±0,0 h</div>
           <div class="bal-sub" id="balSub">Überstunden &amp; Minusstunden</div>
           <div class="bal-pill" id="balPill"></div>
+          <div class="bal-plan hidden" id="balPlan"></div>
         </div>
       </header>
 
@@ -918,6 +931,9 @@
                 >
                 <button class="tbtn" data-type="sonderurlaub"
                   ><span class="ic">⭐</span>Sonderurlaub</button
+                >
+                <button class="tbtn wide" data-type="abbau"
+                  ><span class="ic">⏳</span>Überstundenabbau (Plusstunden nutzen)</button
                 >
               </div>
               <button class="range-btn" id="openRange"
@@ -1067,6 +1083,9 @@
           <button data-type="sonderurlaub"
             ><span class="ic">⭐</span>Sonderurlaub</button
           >
+          <button data-type="abbau" class="wide"
+            ><span class="ic">⏳</span>Überstundenabbau</button
+          >
         </div>
       </div>
       <div class="field">
@@ -1125,6 +1144,7 @@
         frei: "Freier Tag",
         sonderurlaub: "Sonderurlaub",
         feiertag: "Feiertag",
+        abbau: "Überstundenabbau",
       };
       var TYPE_ICON = {
         arbeit: "💼",
@@ -1133,6 +1153,7 @@
         frei: "📅",
         sonderurlaub: "⭐",
         feiertag: "🎉",
+        abbau: "⏳",
       };
 
       function pad(n) {
@@ -1226,12 +1247,31 @@
         );
       }
 
+      // Überstundenabbau: a day off paid from the plus hours.
+      // Counts as −target on a regular workday (0 on days without a target).
+      function isAbbau(t) {
+        return t === "abbau";
+      }
+      // Leave types + Überstundenabbau = "whole day" entries (same UI box).
+      function isFullDay(t) {
+        return isLeave(t) || isAbbau(t);
+      }
+
       function dayInfo(s) {
         var d = parseISO(s),
           hol = holidayName(s),
           e = entries[s],
           T = settings.target;
         if (e) {
+          if (isAbbau(e.type)) {
+            return {
+              delta: isRegularWorkday(s) ? -T : 0,
+              hours: 0,
+              label: TYPE_LABEL.abbau,
+              kind: "abbau",
+              note: e.note,
+            };
+          }
           if (e.type === "arbeit") {
             // On weekends, non-workdays and holidays there is no target:
             // every hour worked counts fully as overtime.
@@ -1297,6 +1337,19 @@
         return bal;
       }
 
+      // Hours already planned for Überstundenabbau on days after today
+      // (they are only deducted from the balance when the day arrives).
+      function plannedAbbau() {
+        if (!settings) return 0;
+        var today = todayISO(),
+          sum = 0;
+        Object.keys(entries).forEach(function (k) {
+          var e = entries[k];
+          if (k > today && e && isAbbau(e.type)) sum -= dayInfo(k).delta;
+        });
+        return sum;
+      }
+
       function fmtH(n) {
         var sign = n > 0 ? "+" : n < 0 ? "−" : "±";
         var v = Math.abs(n)
@@ -1325,6 +1378,19 @@
             "🔴 " + fmtHplain(Math.abs(b)) + " Stunden im Minus";
         } else {
           pill.textContent = "⚪ Ausgeglichen";
+        }
+        var plan = document.getElementById("balPlan");
+        var p = plannedAbbau();
+        if (p > 0.001) {
+          plan.textContent =
+            "⏳ " +
+            fmtHplain(p) +
+            " h für Überstundenabbau verplant · danach " +
+            fmtH(b - p);
+          plan.classList.remove("hidden");
+        } else {
+          plan.textContent = "";
+          plan.classList.add("hidden");
         }
         var g = document.getElementById("greeting");
         var fn = (settings.firstName || "").trim();
@@ -1448,7 +1514,9 @@
           var dcls =
             info.delta > 0.001 ? "pos" : info.delta < -0.001 ? "neg" : "zero";
           var deltaTxt =
-            info.kind === "arbeit" || info.kind === "missing"
+            info.kind === "arbeit" ||
+            info.kind === "missing" ||
+            info.kind === "abbau"
               ? fmtH(info.delta)
               : "";
           if (info.kind === "feiertag")
@@ -1457,7 +1525,7 @@
           var label = info.label;
           if (info.kind === "arbeit")
             label = fmtHplain(info.hours) + " h gearbeitet";
-          else if (isLeave(info.kind))
+          else if (isFullDay(info.kind))
             label = TYPE_ICON[info.kind] + " " + TYPE_LABEL[info.kind];
 
           row.innerHTML =
@@ -1555,8 +1623,24 @@
         document.getElementById("noteInput").value =
           e && e.type === "arbeit" ? e.note || "" : "";
 
-        if (e && isLeave(e.type)) {
+        if (e && isFullDay(e.type)) {
           chip.textContent = TYPE_LABEL[e.type];
+          var infoTxt;
+          if (isAbbau(e.type)) {
+            var minus = -dayInfo(s).delta;
+            infoTxt =
+              minus > 0
+                ? fmtHplain(minus) +
+                  " h von den Plusstunden · " +
+                  (s > todayISO()
+                    ? "werden am Tag selbst abgezogen"
+                    : "abgezogen")
+                : "Kein regulärer Arbeitstag – nichts abgezogen";
+          } else {
+            infoTxt =
+              fmtHplain(settings.target) +
+              " h gutgeschrieben · zählt als voller Tag";
+          }
           workBlock.classList.add("hidden");
           typeSection.classList.add("hidden");
           leaveBox.classList.remove("hidden");
@@ -1568,8 +1652,8 @@
             TYPE_LABEL[e.type] +
             "</div>" +
             '<div class="sm">' +
-            fmtHplain(settings.target) +
-            " h gutgeschrieben · zählt als voller Tag</div>" +
+            infoTxt +
+            "</div>" +
             (e.note
               ? '<div class="sm" style="margin-top:6px;">„' +
                 escapeHtml(e.note) +
@@ -2035,6 +2119,7 @@
         var frei = [["Datum", "Wochentag", "Stunden", "Notiz"]];
         var sonder = [["Datum", "Wochentag", "Stunden", "Notiz"]];
         var feier = [["Datum", "Wochentag", "Feiertag", "Stunden"]];
+        var abbau = [["Datum", "Wochentag", "Abgezogen (Stunden)", "Notiz"]];
         var run = settings.openingBalance,
           totalH = 0,
           rangeDelta = 0;
@@ -2078,6 +2163,13 @@
             } else if (e.type === "sonderurlaub") {
               sonder.push([germanDate(s), wn, settings.target, e.note || ""]);
               totalH += settings.target;
+            } else if (isAbbau(e.type)) {
+              abbau.push([
+                germanDate(s),
+                wn,
+                Math.round(-info.delta * 100) / 100,
+                e.note || "",
+              ]);
             }
           } else if (hol) {
             feier.push([germanDate(s), wn, hol, settings.target]);
@@ -2121,6 +2213,7 @@
           ["Freie Tage", frei.length - 1],
           ["Sonderurlaubstage", sonder.length - 1],
           ["Feiertage", feier.length - 1],
+          ["Überstundenabbau-Tage", abbau.length - 1],
         ];
 
         var blob = new Blob(
@@ -2133,6 +2226,7 @@
               { name: "Freie Tage", rows: frei },
               { name: "Sonderurlaub", rows: sonder },
               { name: "Feiertage", rows: feier },
+              { name: "Überstundenabbau", rows: abbau },
             ]),
           ],
           {
